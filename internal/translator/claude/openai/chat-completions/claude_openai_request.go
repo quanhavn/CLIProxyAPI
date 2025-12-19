@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -112,6 +113,58 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 		out, _ = sjson.Set(out, "temperature", temp.Float())
 	}
 
+	// Claude requires temperature=1 when thinking is enabled
+	// Check if thinking was enabled via thinking.type OR via model suffix (thinking levels)
+	thinkingEnabled := false
+	if thinkingType := gjson.Get(out, "thinking.type"); thinkingType.Exists() && thinkingType.String() == "enabled" {
+		thinkingEnabled = true
+	}
+	// For models that use thinking levels (like Claude with (xhigh) suffix),
+	// check the metadata for reasoning_effort from the request
+	if !thinkingEnabled && util.ModelUsesThinkingLevels(modelName) {
+		if effort := root.Get("reasoning_effort"); effort.Exists() {
+			level := strings.ToLower(strings.TrimSpace(effort.String()))
+			if level != "" && level != "none" && level != "disabled" {
+				thinkingEnabled = true
+			}
+		}
+		// Also check openai metadata.reasoning_effort
+		if !thinkingEnabled {
+			if effort := root.Get("metadata.reasoning_effort"); effort.Exists() {
+				level := strings.ToLower(strings.TrimSpace(effort.String()))
+				if level != "" && level != "none" && level != "disabled" {
+					thinkingEnabled = true
+				}
+			}
+		}
+	}
+	// Also check if model name itself contains a thinking level suffix like (xhigh), (high), etc.
+	if !thinkingEnabled && strings.Contains(modelName, "(") && strings.Contains(modelName, ")") {
+		// Extract suffix between parentheses
+		if idx := strings.LastIndex(modelName, "("); idx != -1 && strings.HasSuffix(modelName, ")") {
+			suffix := strings.ToLower(modelName[idx+1 : len(modelName)-1])
+			if suffix != "" && suffix != "none" && suffix != "disabled" {
+				// Check if it's a valid thinking level or numeric budget
+				thinkingLevels := []string{"xhigh", "high", "medium", "low", "minimal", "auto"}
+				for _, level := range thinkingLevels {
+					if suffix == level {
+						thinkingEnabled = true
+						break
+					}
+				}
+				// Also check if it's a numeric budget (e.g., "(16384)")
+				if !thinkingEnabled {
+					if _, err := strconv.Atoi(suffix); err == nil {
+						thinkingEnabled = true
+					}
+				}
+			}
+		}
+	}
+	if thinkingEnabled {
+		out, _ = sjson.Set(out, "temperature", 1.0)
+	}
+
 	// Top P setting for nucleus sampling
 	if topP := root.Get("top_p"); topP.Exists() {
 		out, _ = sjson.Set(out, "top_p", topP.Float())
@@ -136,8 +189,15 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 	// Stream configuration to enable or disable streaming responses
 	out, _ = sjson.Set(out, "stream", stream)
 
+	// Check for top-level system field (Cursor may send system this way)
+	// If present, pass it through directly to Claude
+	if system := root.Get("system"); system.Exists() {
+		out, _ = sjson.SetRaw(out, "system", system.Raw)
+	}
+
 	// Process messages and transform them to Claude Code format
 	var anthropicMessages []interface{}
+	var systemParts []string // Collect system messages for the system parameter
 	var toolCallIDs []string // Track tool call IDs for matching with tool results
 
 	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
@@ -146,12 +206,26 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 			contentResult := message.Get("content")
 
 			switch role {
-			case "system", "user", "assistant":
-				// Create Claude Code message with appropriate role mapping
-				if role == "system" {
-					role = "user"
+			case "system":
+				// Extract system messages for the system parameter (NOT messages array)
+				// Claude API expects system prompt as a separate parameter, not in messages
+				if contentResult.Exists() && contentResult.Type == gjson.String && contentResult.String() != "" {
+					systemParts = append(systemParts, contentResult.String())
+				} else if contentResult.Exists() && contentResult.IsArray() {
+					contentResult.ForEach(func(_, part gjson.Result) bool {
+						if part.Get("type").String() == "text" {
+							if text := part.Get("text").String(); text != "" {
+								systemParts = append(systemParts, text)
+							}
+						}
+						return true
+					})
 				}
+				// Don't add to anthropicMessages, system goes to separate parameter
+				return true
 
+			case "user", "assistant":
+				// Create Claude Code message with appropriate role mapping
 				msg := map[string]interface{}{
 					"role":    role,
 					"content": []interface{}{},
@@ -201,6 +275,30 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 									})
 								}
 							}
+
+						case "tool_use":
+							// Handle tool_use content (Cursor format)
+							toolCallID := part.Get("id").String()
+							name := part.Get("name").String()
+							input := part.Get("input").Value()
+
+							contentParts = append(contentParts, map[string]interface{}{
+								"type":  "tool_use",
+								"id":    toolCallID,
+								"name":  name,
+								"input": input,
+							})
+
+						case "tool_result":
+							// Handle tool_result content (Cursor format)
+							toolCallID := part.Get("tool_use_id").String()
+							content := part.Get("content").Value()
+
+							contentParts = append(contentParts, map[string]interface{}{
+								"type":        "tool_result",
+								"tool_use_id": toolCallID,
+								"content":     content,
+							})
 						}
 						return true
 					})
@@ -291,11 +389,20 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 		out, _ = sjson.SetRaw(out, "messages", string(messagesJSON))
 	}
 
+	// Set system parameter with collected system messages
+	// This ensures Cursor's rich system prompt (with tool definitions) is properly passed to Claude
+	if len(systemParts) > 0 {
+		systemContent := strings.Join(systemParts, "\n\n")
+		out, _ = sjson.Set(out, "system", systemContent)
+	}
+
 	// Tools mapping: OpenAI tools -> Claude Code tools
+	// Supports both OpenAI format (with type: "function" wrapper) and Cursor format (direct)
 	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() && len(tools.Array()) > 0 {
 		var anthropicTools []interface{}
 		tools.ForEach(func(_, tool gjson.Result) bool {
 			if tool.Get("type").String() == "function" {
+				// OpenAI format: {"type": "function", "function": {...}}
 				function := tool.Get("function")
 				anthropicTool := map[string]interface{}{
 					"name":        function.Get("name").String(),
@@ -306,6 +413,20 @@ func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream 
 				if parameters := function.Get("parameters"); parameters.Exists() {
 					anthropicTool["input_schema"] = parameters.Value()
 				} else if parameters = function.Get("parametersJsonSchema"); parameters.Exists() {
+					anthropicTool["input_schema"] = parameters.Value()
+				}
+
+				anthropicTools = append(anthropicTools, anthropicTool)
+			} else if !tool.Get("type").Exists() {
+				// Cursor format: direct tool definition without type wrapper
+				// {"name": "...", "description": "...", "input_schema": {...}}
+				anthropicTool := map[string]interface{}{
+					"name":        tool.Get("name").String(),
+					"description": tool.Get("description").String(),
+				}
+
+				// Handle input_schema for Cursor format
+				if parameters := tool.Get("input_schema"); parameters.Exists() {
 					anthropicTool["input_schema"] = parameters.Value()
 				}
 
