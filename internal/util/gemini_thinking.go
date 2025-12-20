@@ -1,6 +1,7 @@
 package util
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -240,9 +241,11 @@ func ThinkingBudgetToGemini3Level(model string, budget int) (string, bool) {
 // modelsWithDefaultThinking lists models that should have thinking enabled by default
 // when no explicit thinkingConfig is provided.
 var modelsWithDefaultThinking = map[string]bool{
-	"gemini-3-pro-preview":       true,
-	"gemini-3-pro-image-preview": true,
-	"gemini-3-flash-preview":     true,
+	"gemini-3-pro-preview":              true,
+	"gemini-3-pro-image-preview":        true,
+	"gemini-3-flash-preview":            true,
+	"gemini-claude-opus-4-5-thinking":   true,
+	"gemini-claude-sonnet-4-5-thinking": true,
 }
 
 // ModelHasDefaultThinking returns true if the model should have thinking enabled by default.
@@ -315,10 +318,13 @@ func ApplyGemini3ThinkingLevelFromMetadataCLI(model string, metadata map[string]
 // Returns the modified body if thinkingConfig was added, otherwise returns the original.
 // For Gemini 3 models, uses thinkingLevel instead of thinkingBudget per Google's documentation.
 func ApplyDefaultThinkingIfNeededCLI(model string, body []byte) []byte {
+	fmt.Printf("[APPLY-DEFAULT-THINKING] Checking model=%s, hasDefault=%v\n", model, ModelHasDefaultThinking(model))
 	if !ModelHasDefaultThinking(model) {
+		fmt.Printf("[APPLY-DEFAULT-THINKING] model=%s NOT in modelsWithDefaultThinking, skipping\n", model)
 		return body
 	}
 	if gjson.GetBytes(body, "request.generationConfig.thinkingConfig").Exists() {
+		fmt.Printf("[APPLY-DEFAULT-THINKING] model=%s already has thinkingConfig, skipping\n", model)
 		return body
 	}
 	// Gemini 3 models use thinkingLevel instead of thinkingBudget
@@ -326,11 +332,13 @@ func ApplyDefaultThinkingIfNeededCLI(model string, body []byte) []byte {
 		// Don't set a default - let the API use its dynamic default ("high")
 		// Only set includeThoughts
 		updated, _ := sjson.SetBytes(body, "request.generationConfig.thinkingConfig.includeThoughts", true)
+		fmt.Printf("[APPLY-DEFAULT-THINKING] model=%s (Gemini3) set includeThoughts=true\n", model)
 		return updated
 	}
 	// Gemini 2.5 and other models use thinkingBudget
 	updated, _ := sjson.SetBytes(body, "request.generationConfig.thinkingConfig.thinkingBudget", -1)
 	updated, _ = sjson.SetBytes(updated, "request.generationConfig.thinkingConfig.include_thoughts", true)
+	fmt.Printf("[APPLY-DEFAULT-THINKING] model=%s set thinkingBudget=-1\n", model)
 	return updated
 }
 

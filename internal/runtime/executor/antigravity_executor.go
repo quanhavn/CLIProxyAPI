@@ -512,6 +512,9 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	reporter := newUsageReporter(ctx, e.Identifier(), req.Model, auth)
 	defer reporter.trackFailure(ctx, &err)
 
+	// Debug logging BEFORE thinking functions
+	fmt.Printf("[ANTIGRAVITY-STREAM] DEBUG: Before thinking functions, model=%s\n", req.Model)
+
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("antigravity")
 	translated := sdktranslator.TranslateRequest(from, to, req.Model, bytes.Clone(req.Payload), true)
@@ -520,6 +523,17 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	translated = util.ApplyGemini3ThinkingLevelFromMetadataCLI(req.Model, req.Metadata, translated)
 	translated = util.ApplyDefaultThinkingIfNeededCLI(req.Model, translated)
 	translated = normalizeAntigravityThinking(req.Model, translated)
+
+	// Debug logging for thinking state in Antigravity
+	thinkingBudget := gjson.GetBytes(translated, "request.generationConfig.thinkingConfig.thinkingBudget")
+	thinkingLevel := gjson.GetBytes(translated, "request.generationConfig.thinkingConfig.thinkingLevel")
+	if thinkingBudget.Exists() {
+		fmt.Printf("[ANTIGRAVITY-STREAM] THINKING: ENABLED (budget=%d) for model=%s\n", thinkingBudget.Int(), req.Model)
+	} else if thinkingLevel.Exists() {
+		fmt.Printf("[ANTIGRAVITY-STREAM] THINKING: ENABLED (level=%s) for model=%s\n", thinkingLevel.String(), req.Model)
+	} else {
+		fmt.Printf("[ANTIGRAVITY-STREAM] THINKING: NOT ENABLED for model=%s\n", req.Model)
+	}
 
 	baseURLs := antigravityBaseURLFallbackOrder(auth)
 	httpClient := newProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
