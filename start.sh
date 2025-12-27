@@ -68,7 +68,7 @@ check_cliproxy() {
 # Build local version from source
 build_local() {
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    LOCAL_BIN="$SCRIPT_DIR/cli-proxy-api"
+    LOCAL_BIN="$SCRIPT_DIR/bin/cli-proxy-api"
     
     echo "=========================================="
     echo "🔨 BUILDING LOCAL VERSION FROM SOURCE..."
@@ -77,7 +77,10 @@ build_local() {
     
     cd "$SCRIPT_DIR" || exit 1
     
-    if ! go build -o cli-proxy-api ./cmd/server; then
+    # Create bin directory if it doesn't exist
+    mkdir -p bin
+    
+    if ! go build -o bin/cli-proxy-api ./cmd/server; then
         echo ""
         echo "❌ BUILD FAILED! Check the errors above."
         exit 1
