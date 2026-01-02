@@ -6,8 +6,14 @@ set -e
 
 CLIPROXYAPI_DIR="/Users/user/Documents/Muhsinun/Projects/GitHub/CLIProxyAPI"
 CURSOR_CONNECTOR_DIR="/Users/user/Documents/Muhsinun/Projects/GitHub/cursor-claude-connector"
-PROXY_URL="https://sensitive-cheryle-unwillfully.ngrok-free.dev/v1/chat/completions"
-API_KEY="muhsinun-api-key"
+
+# Load from .env file
+if [ -f "$CLIPROXYAPI_DIR/.env" ]; then
+    export $(grep -v '^#' "$CLIPROXYAPI_DIR/.env" | xargs)
+fi
+
+PROXY_URL="https://${NGROK_DOMAIN}/v1/chat/completions"
+API_KEY="${CLIPROXYAPI_KEY:-test-api-key}"
 TEST_DIR="$CLIPROXYAPI_DIR/notes/test_results"
 
 # Create test directory
