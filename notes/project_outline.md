@@ -106,45 +106,66 @@ CLIProxyAPI/
 
 ### 4.1 Request Flow
 
-```mermaid
-flowchart TB
-    subgraph Client["Client (Cursor, Claude CLI, etc.)"]
-        REQ["API Request"]
-    end
-    
-    subgraph ProxyServer["CLIProxyAPI Server"]
-        GIN["Gin HTTP Server"]
-        AUTH["Auth Middleware"]
-        HANDLER["API Handler<br/>(OpenAI/Claude/Gemini)"]
-        MGMT["Auth Manager"]
-        TRANS_REQ["Request Translator"]
-        EXEC["Executor"]
-        TRANS_RESP["Response Translator"]
-    end
-    
-    subgraph Registry["Model Registry"]
-        MODELS["Available Models"]
-        QUOTA["Quota Tracking"]
-    end
-    
-    subgraph Providers["AI Providers"]
-        GEMINI["Gemini API"]
-        CLAUDE["Claude API"]
-        CODEX["Codex API"]
-        CUSTOM["Custom OpenAI-compat"]
-    end
-    
-    REQ --> GIN
-    GIN --> AUTH
-    AUTH --> HANDLER
-    HANDLER --> MGMT
-    MGMT --> MODELS
-    MGMT --> TRANS_REQ
-    TRANS_REQ --> EXEC
-    EXEC --> GEMINI & CLAUDE & CODEX & CUSTOM
-    GEMINI & CLAUDE & CODEX & CUSTOM --> TRANS_RESP
-    TRANS_RESP --> Client
-    EXEC -.-> QUOTA
+```
++-----------------------------+
+|   Client (Cursor, etc.)     |
+|         API Request         |
++-------------+---------------+
+              |
+              v
++-----------------------------+       +----------------------+
+|   CLIProxyAPI Server        |       |   Model Registry     |
+|                             |       |                      |
+|  +-----------------------+  |       |  +----------------+  |
+|  |  Gin HTTP Server      |  |       |  | Available      |  |
+|  +-----------+-----------+  |       |  | Models         |  |
+|              |              |       |  +----------------+  |
+|              v              |       |  +----------------+  |
+|  +-----------------------+  |       |  | Quota Tracking |  |
+|  |  Auth Middleware      |  |       |  +-------^--------+  |
+|  +-----------+-----------+  |       +---------|------------+
+|              |              |                 |
+|              v              |                 | (quota check)
+|  +-----------------------+  |                 |
+|  |  API Handler          |  |                 |
+|  |  (OpenAI/Claude/Gemini)|  |                 |
+|  +-----------+-----------+  |                 |
+|              |              |                 |
+|              v              |                 |
+|  +-----------------------+  |                 |
+|  |  Auth Manager         +--+-----------------+
+|  +-----------+-----------+  |
+|              |              |
+|              v              |
+|  +-----------------------+  |
+|  |  Request Translator   |  |
+|  +-----------+-----------+  |
+|              |              |
+|              v              |
+|  +-----------------------+  |
+|  |  Executor             |  |
+|  +-----------+-----------+  |
++--------------|----+---------+
+               |    |
+     +---------+    +---------+---------+---------+
+     |                        |         |         |
+     v                        v         v         v
++----------+  +----------+  +-------+  +--------------+
+| Gemini   |  | Claude   |  | Codex |  | OpenAI-compat|
+| API      |  | API      |  | API   |  | Providers    |
++----+-----+  +----+-----+  +---+---+  +------+-------+
+     |             |            |             |
+     +------+------+------+-----+-------------+
+            |
+            v
++-----------------------------+
+|   Response Translator       |
++-------------+---------------+
+              |
+              v
++-----------------------------+
+|   Client (Response)         |
++-----------------------------+
 ```
 
 ### 4.2 Core Components
