@@ -39,3 +39,4 @@ _bmad/*
 # macOS
 .DS_Store
 ._*
+thinking_cache.db
